@@ -44,7 +44,7 @@ class ResearchDatasetTests(unittest.TestCase):
         evidence = pd.read_parquet(DEFAULT_SCORED_EVIDENCE_PARQUET, filters=[("place_id", "=", DEFAULT_PLACE_ID)])
         self.assertEqual(evidence.review_index.nunique(), 1172)
 
-    def test_neutral_mixed_and_unmapped(self):
+    def test_neutral_and_unmapped_with_historical_labels(self):
         mapping = pd.DataFrame([
             {"place_id": "sample", "cafe_name": "sample", "source_cafe_name": "sample", "district": "sample",
              "neighborhood": "sample", "address": "sample", "factor": "개방성", "sentiment_hint": label,
@@ -55,6 +55,8 @@ class ResearchDatasetTests(unittest.TestCase):
         table = complete_factor_table(factors, "sample").set_index("factor")
         self.assertEqual(table.loc["개방성", "factor_score"], 0)
         self.assertEqual(table.loc["개방성", "mention_count"], 4)
+        self.assertEqual(table.loc["개방성", "neutral_count"], 2)
+        self.assertNotIn("mixed_count", table.columns)
         self.assertTrue(pd.isna(table.loc["지역 정체성", "factor_score"]))
         self.assertEqual(table.loc["지역 정체성", "mention_count"], 0)
         svg = factor_profile_svg(table.reset_index(), "A & B").decode()
@@ -157,6 +159,8 @@ class ResearchInterfaceTests(unittest.TestCase):
         self.assertEqual(len(app.dataframe[0].value), 10)
         self.switch(app, "Reference schema")
         self.assertEqual(set(app.dataframe[0].value["Factor"]), set(FACTOR_LABELS.values()))
+        self.assertEqual(app.table[0].value["Evaluation direction"].tolist(), ["Positive", "Neutral", "Negative"])
+        self.assertNotIn("mixed", "\n".join(x.value for x in app.caption).lower())
 
 
 if __name__ == "__main__":

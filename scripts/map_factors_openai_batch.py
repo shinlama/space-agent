@@ -64,9 +64,8 @@ RESPONSE_SCHEMA: dict[str, Any] = {
                                                     "type": "string",
                                                     "enum": [
                                                         "positive",
-                                                        "negative",
                                                         "neutral",
-                                                        "mixed",
+                                                        "negative",
                                                     ],
                                                 },
                                             },
@@ -849,7 +848,9 @@ def inspect_results(args: argparse.Namespace) -> None:
                     if factor not in FACTOR_NAMES:
                         invalid_factor_rows += 1
                         continue
-                    if sentiment not in {"positive", "negative", "neutral", "mixed"}:
+                    if sentiment == "mixed":
+                        sentiment = "neutral"
+                    if sentiment not in {"positive", "negative", "neutral"}:
                         invalid_sentiment_rows += 1
                         continue
                     metadata = review_lookup.get(review_index)
@@ -959,7 +960,9 @@ def finalize(args: argparse.Namespace) -> None:
                     sentiment = str(mapping.get("sentiment_hint", ""))
                     if factor not in FACTOR_NAMES:
                         continue
-                    if sentiment not in {"positive", "negative", "neutral", "mixed"}:
+                    if sentiment == "mixed":
+                        sentiment = "neutral"
+                    if sentiment not in {"positive", "negative", "neutral"}:
                         continue
                     if "confidence" in mapping:
                         try:

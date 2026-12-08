@@ -20,7 +20,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Score LLM placeness-factor mapping results with "
-            "positive=+1, neutral/mixed=0, negative=-1 sentence scores "
+            "positive=+1, neutral=0, negative=-1 sentence scores "
             "on a -1 to +1 scale."
         )
     )

@@ -16,23 +16,24 @@ from modules.place_discovery import (
 from modules.research_scoring import (
     DEFAULT_FACTOR_SCORES_PARQUET, DEFAULT_PLACE_SCORES_PARQUET,
     DEFAULT_SCORED_EVIDENCE_PARQUET, FACTOR_CATEGORIES, FACTOR_ORDER, complete_factor_table,
+    merge_neutral_counts, normalize_sentiment_keys,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-SCORING_CACHE_VERSION = "english_research_tools_20261208"
+SCORING_CACHE_VERSION = "english_research_tools_three_directions_20261209"
 VIEWS = {"profile": "Place profile", "search": "Place search", "matching": "Preference matching",
          "comparison": "Case comparison", "schema": "Reference schema"}
 CATEGORY_COLORS = dict(zip(FACTOR_CATEGORIES, ["#357FA9", "#278577", "#BE8736"]))
 CASE_COLORS = ["#326F9C", "#247F72", "#BE713A", "#6B6680"]
 FACTOR_CATEGORY = {f: c for c, factors in FACTOR_CATEGORIES.items() for f in factors}
-SENTIMENT_LABELS = {"positive": "Positive", "neutral": "Neutral", "mixed": "Mixed", "negative": "Negative"}
+SENTIMENT_LABELS = {"positive": "Positive", "neutral": "Neutral", "negative": "Negative"}
 
 
 @st.cache_resource(show_spinner="Loading the research dataset...")
 def load_demo_data(factor_parquet: str, place_parquet: str, version: str = SCORING_CACHE_VERSION):
     return (
-        pd.read_parquet(factor_parquet).drop(columns=["mention_share", "weighted_score"], errors="ignore"),
-        pd.read_parquet(place_parquet).drop(columns=["placeness_score", "mean_factor_score"], errors="ignore"),
+        merge_neutral_counts(pd.read_parquet(factor_parquet)).drop(columns=["mention_share", "weighted_score"], errors="ignore"),
+        merge_neutral_counts(pd.read_parquet(place_parquet)).drop(columns=["placeness_score", "mean_factor_score"], errors="ignore"),
     )
 
 
@@ -45,7 +46,10 @@ def load_place_index(version: str = SCORING_CACHE_VERSION):
 
 @st.cache_data(show_spinner=False, max_entries=24)
 def load_scored_evidence(place_id: str, version: str = SCORING_CACHE_VERSION):
-    return pd.read_parquet(DEFAULT_SCORED_EVIDENCE_PARQUET, filters=[("place_id", "=", place_id)])
+    rows = pd.read_parquet(DEFAULT_SCORED_EVIDENCE_PARQUET, filters=[("place_id", "=", place_id)])
+    rows["sentiment_key"] = normalize_sentiment_keys(rows["sentiment_key"])
+    rows["sentiment_label"] = rows["sentiment_key"].map(SENTIMENT_LABELS)
+    return rows
 
 
 @st.cache_data(show_spinner=False)
@@ -154,13 +158,14 @@ def factor_profile_svg(table: pd.DataFrame, title: str) -> bytes:
 
 
 def factor_score_table(table: pd.DataFrame) -> pd.DataFrame:
-    display = table[["factor_category", "factor", "mention_count", "positive_count", "neutral_count", "mixed_count", "negative_count", "factor_score"]].copy()
+    table = merge_neutral_counts(table)
+    display = table[["factor_category", "factor", "mention_count", "positive_count", "neutral_count", "negative_count", "factor_score"]].copy()
     display["factor_category"] = display["factor_category"].map(CATEGORY_LABELS)
     display["factor"] = display["factor"].map(FACTOR_LABELS)
-    for col in ["mention_count", "positive_count", "neutral_count", "mixed_count", "negative_count"]:
+    for col in ["mention_count", "positive_count", "neutral_count", "negative_count"]:
         display[col] = display[col].fillna(0).astype(int)
     return display.rename(columns={"factor_category": "Dimension", "factor": "Factor", "mention_count": "Evidence phrases",
-                                   "positive_count": "Positive", "neutral_count": "Neutral", "mixed_count": "Mixed",
+                                   "positive_count": "Positive", "neutral_count": "Neutral",
                                    "negative_count": "Negative", "factor_score": "Factor score"})
 
 
@@ -392,8 +397,8 @@ def render_schema():
     st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=425)
     st.subheader("Factor score")
     st.latex(r"S_i(p)=\frac{1}{m_i(p)}\sum_{j=1}^{m_i(p)}v_{i,j},\qquad m_i(p)>0")
-    st.table(pd.DataFrame({"Evaluation direction": ["Positive", "Neutral", "Mixed", "Negative"], "Phrase value": [1, 0, 0, -1]}))
-    st.caption("Each phrase-factor assignment contributes equally. Neutral and mixed remain distinct labels but both receive zero. An absent factor has no score. The ten factor scores are not combined into a universal placeness index.")
+    st.table(pd.DataFrame({"Evaluation direction": ["Positive", "Neutral", "Negative"], "Phrase value": [1, 0, -1]}))
+    st.caption("Each phrase-factor assignment contributes equally. Neutral denotes no clear positive or negative evaluation direction and receives zero. An absent factor has no score. The ten factor scores are not combined into a universal placeness index.")
     st.subheader("Study record")
     st.write("Source places: Small Enterprise and Market Service, Public Data Portal (October 2025). Review source: Google Maps. Mapping and evaluation-direction model: GPT-5.4-nano, v6.")
     st.write("Scope: coffee-shop and bakery-related establishments in Seoul. Original review text is retained in Korean. Proper names without a verified English alias remain in their source language.")

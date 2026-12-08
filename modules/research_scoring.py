@@ -102,16 +102,28 @@ FACTOR_DETAILS: dict[str, dict[str, object]] = {
 SENTIMENT_VALUES = {
     "positive": 1.0,
     "neutral": 0.0,
-    "mixed": 0.0,
     "negative": -1.0,
 }
 
 SENTIMENT_LABELS = {
     "positive": "긍정",
     "neutral": "중립",
-    "mixed": "혼합",
     "negative": "부정",
 }
+
+
+def normalize_sentiment_keys(values: pd.Series) -> pd.Series:
+    keys = values.fillna("neutral").astype(str).str.strip().str.lower()
+    return keys.where(keys.isin(SENTIMENT_VALUES), "neutral")
+
+
+def merge_neutral_counts(frame: pd.DataFrame) -> pd.DataFrame:
+    result = frame.copy()
+    if "mixed_count" in result:
+        previous_neutral = result["neutral_count"].fillna(0) if "neutral_count" in result else 0
+        result["neutral_count"] = previous_neutral + result["mixed_count"].fillna(0)
+        result = result.drop(columns="mixed_count")
+    return result
 
 
 def read_csv_safely(path: str | Path, **kwargs) -> pd.DataFrame:
@@ -196,14 +208,8 @@ def load_mapping_sentences(path: str | Path = DEFAULT_MAPPING_CSV) -> pd.DataFra
 
 def score_mapped_evidence(mapping_df: pd.DataFrame) -> pd.DataFrame:
     scored = mapping_df.copy()
-    scored["sentiment_key"] = (
-        scored["sentiment_hint"]
-        .fillna("neutral")
-        .astype(str)
-        .str.strip()
-        .str.lower()
-    )
-    scored.loc[~scored["sentiment_key"].isin(SENTIMENT_VALUES), "sentiment_key"] = "neutral"
+    scored["sentiment_key"] = normalize_sentiment_keys(scored["sentiment_hint"])
+    scored["sentiment_hint"] = scored["sentiment_key"]
     scored["sentiment_label"] = scored["sentiment_key"].map(SENTIMENT_LABELS)
     scored["sentiment_value"] = scored["sentiment_key"].map(SENTIMENT_VALUES).astype(float)
     scored["factor_category"] = scored["factor"].map(FACTOR_CATEGORY)
@@ -224,6 +230,8 @@ def compute_factor_scores(scored_evidence: pd.DataFrame) -> pd.DataFrame:
     if scored_evidence.empty:
         return pd.DataFrame()
 
+    scored_evidence = scored_evidence.copy()
+    scored_evidence["sentiment_key"] = normalize_sentiment_keys(scored_evidence["sentiment_key"])
     grouped = scored_evidence.groupby(
         [
             "place_id",
@@ -243,7 +251,6 @@ def compute_factor_scores(scored_evidence: pd.DataFrame) -> pd.DataFrame:
         avg_confidence=("confidence", "mean"),
         positive_count=("sentiment_key", lambda s: _count_sentiment(s, "positive")),
         neutral_count=("sentiment_key", lambda s: _count_sentiment(s, "neutral")),
-        mixed_count=("sentiment_key", lambda s: _count_sentiment(s, "mixed")),
         negative_count=("sentiment_key", lambda s: _count_sentiment(s, "negative")),
         evidence_examples=("evidence", lambda s: " | ".join(_unique_nonempty(s, limit=4))),
     ).reset_index()
@@ -269,6 +276,7 @@ def compute_place_scores(factor_scores: pd.DataFrame) -> pd.DataFrame:
     if factor_scores.empty:
         return pd.DataFrame()
 
+    factor_scores = merge_neutral_counts(factor_scores)
     place_scores = factor_scores.groupby(
         ["place_id", "cafe_name", "source_cafe_name", "district", "neighborhood", "address"],
         dropna=False,
@@ -279,7 +287,6 @@ def compute_place_scores(factor_scores: pd.DataFrame) -> pd.DataFrame:
         mean_factor_score=("factor_score", "mean"),
         positive_count=("positive_count", "sum"),
         neutral_count=("neutral_count", "sum"),
-        mixed_count=("mixed_count", "sum"),
         negative_count=("negative_count", "sum"),
         avg_confidence=("avg_confidence", "mean"),
     ).reset_index()
@@ -305,7 +312,7 @@ def complete_factor_table(factor_scores: pd.DataFrame, cafe_name: str) -> pd.Dat
             "factor_order": list(range(len(FACTOR_ORDER))),
         }
     )
-    selected = factor_scores[factor_scores["cafe_name"] == cafe_name].copy()
+    selected = merge_neutral_counts(factor_scores[factor_scores["cafe_name"] == cafe_name])
     table = base.merge(
         selected.drop(columns=["factor_category", "factor_order"], errors="ignore"),
         on="factor",
@@ -315,7 +322,6 @@ def complete_factor_table(factor_scores: pd.DataFrame, cafe_name: str) -> pd.Dat
         "mention_count",
         "positive_count",
         "neutral_count",
-        "mixed_count",
         "negative_count",
         "total_mention_count",
     ]

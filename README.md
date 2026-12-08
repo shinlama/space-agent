@@ -15,7 +15,7 @@ results and is retained only as an archive. The demo does not load it or fall
 back to it. Restoring an older interface does not change the mapping dataset.
 
 The interface separates factor mapping from scoring. Factor scores are the
-arithmetic mean of phrase values: positive +1, neutral/mixed 0, negative -1.
+arithmetic mean of phrase values: positive +1, neutral 0, negative -1.
 Unmapped factors have no score. Mention proportions and legacy phrase-share
 weighted scores are not used in the research factor profiles. User priorities
 in the separate preference-matching view do not modify the factor scores.
@@ -81,3 +81,12 @@ Shareable query parameters are `place`, `view` (`profile`, `search`, `matching`,
 Filters and priorities persist while switching workspaces in the same session.
 
 Run all research tests with `python -m unittest discover -s tests -v`.
+
+## Evaluation Terminology
+
+As of 2026-12-09, use only **Positive, Neutral, Negative** in the interface,
+manuscripts, figures, tables, exports, and future classification outputs.
+Neutral denotes no clear positive or negative evaluation direction and has a
+phrase value of zero. Historical zero-valued classifications and their counts
+are consolidated under Neutral on load; source archives remain unchanged.
+This consolidation does not change factor scores, evidence totals, or rankings.
