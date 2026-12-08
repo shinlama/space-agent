@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import importlib
-import base64
 import json
 import sys
 import tempfile
@@ -9,185 +7,156 @@ import unittest
 from pathlib import Path
 
 import pandas as pd
-import numpy as np
 from streamlit.testing.v1 import AppTest
-
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from modules.place_discovery import DEFAULT_PLACE_ID, FACTOR_LABELS, PREFERENCE_PROFILES
 from modules.research_scoring import (
-    DEFAULT_FACTOR_SCORES_PARQUET,
-    DEFAULT_MAPPING_CSV,
-    DEFAULT_PLACE_SCORES_PARQUET,
-    DEFAULT_SCORED_EVIDENCE_PARQUET,
-    FACTOR_ORDER,
-    complete_factor_table,
-    compute_factor_scores,
-    score_mapped_evidence,
+    DEFAULT_FACTOR_SCORES_PARQUET, DEFAULT_MAPPING_CSV, DEFAULT_PLACE_SCORES_PARQUET,
+    DEFAULT_SCORED_EVIDENCE_PARQUET, FACTOR_ORDER, complete_factor_table, compute_factor_scores, score_mapped_evidence,
 )
+from modules.research_ui import factor_profile_svg, load_demo_data
 
 
-class ResearchDemoTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = importlib.import_module("app")
-
-    def assert_no_exceptions(self, app: AppTest) -> None:
-        self.assertFalse(app.exception, [item.message for item in app.exception])
-
-    def test_korean_mapping_and_scoring_views(self) -> None:
-        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=45).run()
-        self.assert_no_exceptions(app)
-        self.assertEqual(app.selectbox(key="sidebar_district").value, "종로구")
-        self.assertEqual(app.radio[0].options, ["평가 체계", "리뷰 매핑", "점수 계산"])
-        self.assertIn(
-            "매핑 모델: gpt-5.4-nano (v6)", [item.value for item in app.caption]
-        )
-
-        app.radio[0].set_value("리뷰 매핑").run()
-        self.assert_no_exceptions(app)
-        self.assertEqual(list(app.dataframe[0].value.columns), ["근거 구절", "매핑 요인"])
-
-        app.radio[0].set_value("점수 계산").run()
-        self.assert_no_exceptions(app)
-        self.assertEqual(app.selectbox(key="sidebar_district").value, "종로구")
-        scores = app.dataframe[0].value
-        self.assertEqual(len(scores), len(FACTOR_ORDER))
-        self.assertIn("장소성 요인 점수", scores)
-        self.assertNotIn("언급 비중", scores)
-        self.assertNotIn("가중 점수", scores)
-        self.assertEqual(
-            [item.label for item in app.metric],
-            ["매핑된 리뷰 수", "매핑된 구절 수", "매핑된 요인 수"],
-        )
-        self.assertEqual(
-            list(app.dataframe[1].value.columns), ["근거 구절", "평가 방향", "구절별 점수"]
-        )
-        rendered = "\n".join(item.value for item in app.markdown)
-        self.assertNotIn("언급비중", rendered)
-        self.assertNotIn("언급 비중", rendered)
-        self.assertNotIn("점수 범위는 -1에서 +1입니다.", rendered)
-
-        app.selectbox(key="sidebar_district").set_value("강남구").run()
-        self.assert_no_exceptions(app)
-
-    def test_confirmed_gpt54nano_v6_dataset(self) -> None:
+class ResearchDatasetTests(unittest.TestCase):
+    def test_confirmed_dataset_and_phrase_means(self):
         self.assertEqual(DEFAULT_MAPPING_CSV.parent.name, "openai_batch_full_gpt54nano_v6")
-        for path in [
-            DEFAULT_SCORED_EVIDENCE_PARQUET,
-            DEFAULT_FACTOR_SCORES_PARQUET,
-            DEFAULT_PLACE_SCORES_PARQUET,
-        ]:
-            self.assertEqual(path.parent.name, "gpt54nano_v6")
-
-        summary = json.loads(
-            (DEFAULT_SCORED_EVIDENCE_PARQUET.parent / "summary.json").read_text(encoding="utf-8")
-        )
+        summary = json.loads((DEFAULT_SCORED_EVIDENCE_PARQUET.parent / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["model"], "gpt-5.4-nano")
-        evidence = pd.read_parquet(
-            DEFAULT_SCORED_EVIDENCE_PARQUET,
-            columns=["review_index", "place_id", "factor"],
-        )
-        self.assertEqual(len(evidence), 648463)
-        self.assertEqual(evidence["review_index"].nunique(), 263888)
-        self.assertEqual(evidence["place_id"].nunique(), 10978)
-        self.assertEqual(summary["mapping_rows"], len(evidence))
-        self.assertEqual(summary["mapped_reviews"], evidence["review_index"].nunique())
-        self.assertEqual(summary["mapped_places"], evidence["place_id"].nunique())
-        self.assertEqual(summary["factor_counts"], evidence["factor"].value_counts().to_dict())
-
-        sample = pd.read_parquet(
-            DEFAULT_SCORED_EVIDENCE_PARQUET,
-            columns=["evidence", "factor", "sentiment_key"],
-            filters=[("review_index", "=", 288824)],
-        )
-        expected = [
-            ("주차공간 꽤 넓습니다.", "접근성", "positive"),
-            ("신기하게 주문하면 가져다 주시고 치워주시네요.", "상호작용성", "positive"),
-            ("화장실도 깔끔하고 관리 잘 되어 있습니다.", "쾌적성", "positive"),
-            ("전체적인 인테리어는 노출콘트리트~?", "심미성", "neutral"),
-            ("넓고 괜찮긴 합니다.", "개방성", "positive"),
-            ("의자가 나무로 되어 있어 조금 불편하구요.", "쾌적성", "negative"),
-            ("좌식으로 앉는 곳도 생각보다 많이 불편하더라구요.", "쾌적성", "negative"),
-            ("조명이 어두워서 2층 올라가는 계단 조심하셔야 합니다.", "쾌적성", "negative"),
-            ("재방문 의사는 있습니다.", "기억 및 선호", "positive"),
-        ]
-        self.assertCountEqual(list(sample.itertuples(index=False, name=None)), expected)
-
-    def test_factor_scores_are_unweighted_phrase_means(self) -> None:
-        evidence = pd.read_parquet(
-            DEFAULT_SCORED_EVIDENCE_PARQUET,
-            columns=["place_id", "factor", "sentiment_value"],
-        )
+        evidence = pd.read_parquet(DEFAULT_SCORED_EVIDENCE_PARQUET, columns=["place_id", "review_index", "factor", "sentiment_value"])
+        self.assertEqual((len(evidence), evidence.review_index.nunique(), evidence.place_id.nunique()), (648463, 263888, 10978))
+        self.assertEqual(summary["factor_counts"], evidence.factor.value_counts().to_dict())
         expected = evidence.groupby(["place_id", "factor"])["sentiment_value"].mean()
-        actual = pd.read_parquet(
-            DEFAULT_FACTOR_SCORES_PARQUET, columns=["place_id", "factor", "factor_score"]
-        ).set_index(["place_id", "factor"])["factor_score"]
-        pd.testing.assert_series_equal(
-            actual.sort_index(), expected.sort_index(), check_names=False, check_dtype=False
-        )
+        actual = pd.read_parquet(DEFAULT_FACTOR_SCORES_PARQUET).set_index(["place_id", "factor"])["factor_score"]
+        pd.testing.assert_series_equal(expected.sort_index(), actual.sort_index(), check_names=False, check_dtype=False)
 
-    def test_neutral_mixed_and_missing_factors(self) -> None:
+    def test_onion_matches_manuscript_table(self):
+        factors = pd.read_parquet(DEFAULT_FACTOR_SCORES_PARQUET)
+        onion = factors[factors.place_id.eq(DEFAULT_PLACE_ID)].set_index("factor")
+        expected = {"심미성": (890, .753), "개방성": (232, .720), "감각적 경험": (86, .081),
+                    "접근성": (173, -.104), "쾌적성": (384, -.349), "활동성": (520, .056),
+                    "상호작용성": (192, .464), "상징성": (548, .721), "기억 및 선호": (446, .504), "지역 정체성": (121, .446)}
+        for factor, (count, value) in expected.items():
+            self.assertEqual(onion.loc[factor, "mention_count"], count)
+            self.assertEqual(round(onion.loc[factor, "factor_score"], 3), value)
+        self.assertEqual(int(onion.mention_count.sum()), 3592)
+        evidence = pd.read_parquet(DEFAULT_SCORED_EVIDENCE_PARQUET, filters=[("place_id", "=", DEFAULT_PLACE_ID)])
+        self.assertEqual(evidence.review_index.nunique(), 1172)
+
+    def test_neutral_mixed_and_unmapped(self):
         mapping = pd.DataFrame([
-            {
-                "place_id": "sample", "cafe_name": "sample", "source_cafe_name": "sample",
-                "district": "sample", "neighborhood": "sample", "address": "sample",
-                "factor": "개방성", "sentiment_hint": label, "confidence": 1.0,
-                "evidence": label, "sentence": label, "reason": "", "review_text": label,
-            }
+            {"place_id": "sample", "cafe_name": "sample", "source_cafe_name": "sample", "district": "sample",
+             "neighborhood": "sample", "address": "sample", "factor": "개방성", "sentiment_hint": label,
+             "confidence": 1.0, "evidence": label, "sentence": label, "reason": "", "review_text": label}
             for label in ["positive", "negative", "neutral", "mixed"]
         ])
         factors = compute_factor_scores(score_mapped_evidence(mapping))
         table = complete_factor_table(factors, "sample").set_index("factor")
-        self.assertEqual(table.loc["개방성", "factor_score"], 0.0)
+        self.assertEqual(table.loc["개방성", "factor_score"], 0)
         self.assertEqual(table.loc["개방성", "mention_count"], 4)
         self.assertTrue(pd.isna(table.loc["지역 정체성", "factor_score"]))
         self.assertEqual(table.loc["지역 정체성", "mention_count"], 0)
+        svg = factor_profile_svg(table.reset_index(), "A & B").decode()
+        self.assertIn("A &amp; B", svg)
+        self.assertIn("Not available", svg)
+        self.assertIn("+0.000", svg)
 
-        source = f"""
-import sys
-sys.path.insert(0, {str(ROOT)!r})
-import app
-import pandas as pd
-factors = pd.DataFrame({factors.to_dict(orient='records')!r})
-phrases = pd.DataFrame([
-    {{'cafe_name': 'sample', 'review_index': 1, 'factor': '개방성', 'evidence': 'open', 'sentiment_label': '중립', 'sentiment_value': 0.0}},
-    {{'cafe_name': 'other', 'review_index': 2, 'factor': '개방성', 'evidence': 'other', 'sentiment_label': '긍정', 'sentiment_value': 1.0}},
-])
-places = pd.DataFrame([{{'cafe_name': 'sample', 'mapped_evidence_count': 4, 'mentioned_factor_count': 1}}])
-app.render_score_results(phrases, factors, places, 'sample')
-"""
-        ascii_source = source.encode("ascii", "backslashreplace").decode("ascii")
-        app = AppTest.from_string(ascii_source, default_timeout=30).run()
-        self.assert_no_exceptions(app)
-        rendered_table = app.dataframe[0].value.set_index("요인")
-        self.assertEqual(rendered_table.loc["개방성", "장소성 요인 점수"], "+0.000")
-        self.assertEqual(rendered_table.loc["지역 정체성", "장소성 요인 점수"], "-")
-        self.assertEqual(app.metric[0].value, "1")
-        plot = json.loads(app.get("plotly_chart")[0].proto.spec)
-        physical_scores = plot["data"][0]["y"]
-        if isinstance(physical_scores, dict):
-            physical_scores = np.frombuffer(
-                base64.b64decode(physical_scores["bdata"]), dtype=physical_scores["dtype"]
-            )
-        self.assertTrue(pd.isna(physical_scores[0]))
-        self.assertEqual(physical_scores[1], 0.0)
-        app.selectbox(key="scoring_factor").set_value("지역 정체성").run()
-        self.assert_no_exceptions(app)
-        self.assertTrue(any("점수를 산출하지 않았습니다" in item.value for item in app.info))
-
-    def test_loader_discards_legacy_weighted_columns(self) -> None:
+    def test_loader_discards_legacy_composites(self):
         with tempfile.TemporaryDirectory() as folder:
-            factor_path, place_path = Path(folder)/"factors.parquet", Path(folder)/"places.parquet"
-            pd.DataFrame([{
-                "factor_score": 0.75, "mention_share": 0.01, "weighted_score": 0.0075,
-            }]).to_parquet(factor_path)
-            pd.DataFrame([{
-                "mapped_evidence_count": 4, "placeness_score": 0.0075, "mean_factor_score": 0.75,
-            }]).to_parquet(place_path)
-            factors, places = self.app.load_demo_data.__wrapped__(str(factor_path), str(place_path))
+            f, p = Path(folder) / "factor.parquet", Path(folder) / "place.parquet"
+            pd.DataFrame([{"factor_score": .75, "mention_share": .1, "weighted_score": .075}]).to_parquet(f)
+            pd.DataFrame([{"mapped_evidence_count": 4, "placeness_score": .075, "mean_factor_score": .75}]).to_parquet(p)
+            factors, places = load_demo_data.__wrapped__(str(f), str(p))
             self.assertEqual(list(factors.columns), ["factor_score"])
             self.assertEqual(list(places.columns), ["mapped_evidence_count"])
+
+
+class ResearchInterfaceTests(unittest.TestCase):
+    def app(self, view="profile"):
+        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
+        app.query_params["view"] = view
+        app.run()
+        self.clean(app)
+        return app
+
+    def clean(self, app):
+        self.assertFalse(app.exception, [e.message for e in app.exception])
+        # Streamlit 1.48's test serializer expects a list even for single-selection segments.
+        groups = app.get("button_group")
+        if groups and isinstance(groups[0].value, str):
+            groups[0].set_value([groups[0].value])
+
+    def switch(self, app, view):
+        app.get("button_group")[0].set_value([view]).run()
+        self.clean(app)
+
+    def test_default_is_onion_english_profile(self):
+        app = self.app()
+        self.assertEqual(app.selectbox(key="sidebar_place").value, DEFAULT_PLACE_ID)
+        self.assertEqual(app.selectbox(key="sidebar_district").value, "성동구")
+        self.assertIn("Onion Seongsu", [v.value for v in app.subheader])
+        self.assertEqual([m.value for m in app.metric[:3]], ["1,172", "3,592", "10 / 10"])
+        table = app.dataframe[0].value.set_index("Factor")
+        self.assertEqual(len(table), 10)
+        self.assertAlmostEqual(table.loc["Aesthetics", "Factor score"], 670/890)
+        app.toggle(key="anonymize").set_value(True).run()
+        self.clean(app)
+        self.assertIn("Cafe A", [v.value for v in app.subheader])
+
+    def test_deep_link_and_district_change(self):
+        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
+        app.query_params["place"] = "MA0101202307A0064816"
+        app.run()
+        self.clean(app)
+        self.assertEqual(app.selectbox(key="sidebar_place").value, "MA0101202307A0064816")
+        app.selectbox(key="sidebar_district").set_value("강남구").run()
+        self.clean(app)
+        self.assertEqual(app.selectbox(key="sidebar_district").value, "강남구")
+
+    def test_search_filters_and_open_profile(self):
+        app = self.app("search")
+        app.multiselect(key="search_factors").set_value([]).run()
+        self.clean(app)
+        app.text_input(key="search_name").set_value("Onion Seongsu").run()
+        self.clean(app)
+        self.assertEqual(len(app.dataframe[0].value), 1)
+        self.assertEqual(app.selectbox(key="search_result").value, DEFAULT_PLACE_ID)
+        app.button(key="search_result_open").click().run()
+        self.clean(app)
+        self.assertIn("Onion Seongsu", [v.value for v in app.subheader])
+
+    def test_matching_priorities_and_persistence(self):
+        app = self.app("matching")
+        self.assertIn("Match index", app.dataframe[0].value)
+        app.selectbox(key="preference_preset").set_value("Local character and meaning").run()
+        self.clean(app)
+        expected = PREFERENCE_PROFILES["Local character and meaning"]
+        for factor in FACTOR_ORDER:
+            self.assertEqual(app.slider(key=f"priority_{factor}").value, expected.get(factor, 0))
+        app.slider(key="priority_지역 정체성").set_value(5).run()
+        self.clean(app)
+        self.assertEqual(app.selectbox(key="preference_preset").value, "Custom priorities")
+        self.switch(app, "Place profile")
+        self.switch(app, "Preference matching")
+        self.assertEqual(app.slider(key="priority_지역 정체성").value, 5)
+
+    def test_empty_matching_and_search(self):
+        app = self.app("matching")
+        app.selectbox(key="preference_preset").set_value("Custom priorities").run()
+        self.clean(app)
+        self.assertIn("No active factor priorities.", [x.value for x in app.info])
+        self.switch(app, "Place search")
+        app.text_input(key="search_name").set_value("not-an-existing-place-9531").run()
+        self.clean(app)
+        self.assertTrue(app.info)
+
+    def test_comparison_and_schema_views(self):
+        app = self.app("comparison")
+        self.assertEqual(app.multiselect(key="comparison_places").value[0], DEFAULT_PLACE_ID)
+        self.assertEqual(len(app.dataframe[0].value), 10)
+        self.switch(app, "Reference schema")
+        self.assertEqual(set(app.dataframe[0].value["Factor"]), set(FACTOR_LABELS.values()))
 
 
 if __name__ == "__main__":

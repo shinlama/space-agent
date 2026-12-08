@@ -8,3 +8,11 @@ fastReruns = true
 [client]
 showErrorDetails = true
 
+[theme]
+base = "light"
+primaryColor = "#357FA9"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F5F6F7"
+textColor = "#283239"
+font = "sans serif"
+
