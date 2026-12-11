@@ -11,12 +11,12 @@ from streamlit.testing.v1 import AppTest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from modules.place_discovery import DEFAULT_PLACE_ID, FACTOR_LABELS, PREFERENCE_PROFILES
+from modules.place_discovery import DEFAULT_PLACE_ID, FACTOR_LABELS, PREFERENCE_PROFILES, filter_places, rank_preferences
 from modules.research_scoring import (
     DEFAULT_FACTOR_SCORES_PARQUET, DEFAULT_MAPPING_CSV, DEFAULT_PLACE_SCORES_PARQUET,
     DEFAULT_SCORED_EVIDENCE_PARQUET, FACTOR_ORDER, complete_factor_table, compute_factor_scores, score_mapped_evidence,
 )
-from modules.research_ui import factor_profile_svg, load_demo_data, result_labels, result_table
+from modules.research_ui import factor_profile_svg, load_demo_data, load_place_index, result_labels, result_table
 
 
 class ResearchDatasetTests(unittest.TestCase):
@@ -155,8 +155,10 @@ class ResearchInterfaceTests(unittest.TestCase):
         anonymous = app.dataframe[0].value
         self.assertEqual(anonymous["Place"].tolist(), [f"Cafe {number}" for number in range(1, len(anonymous) + 1)])
         pd.testing.assert_frame_equal(original.drop(columns="Place"), anonymous.drop(columns="Place"))
-        self.assertEqual(app.selectbox(key="match_result").value, selected_id)
-        self.assertTrue(app.selectbox(key="match_result").options[0].startswith("Cafe 1 / "))
+        self.assertEqual(app.selectbox(key="match_result_anonymous").value, selected_id)
+        self.assertTrue(app.selectbox(key="match_result_anonymous").options[0].startswith("Cafe 1 / "))
+        self.assertEqual(app.selectbox(key="sidebar_place_anonymous").value, DEFAULT_PLACE_ID)
+        self.assertIn("Cafe A", app.selectbox(key="sidebar_place_anonymous").options)
         self.assertTrue(app.toggle(key="anonymize").value)
         self.assertEqual(app.query_params["anonymize"], ["1"])
 
@@ -170,6 +172,18 @@ class ResearchInterfaceTests(unittest.TestCase):
         self.assertFalse(app.toggle(key="match_anonymize").value)
         pd.testing.assert_frame_equal(app.dataframe[0].value, original)
         self.assertEqual(app.selectbox(key="match_result").options, original_options)
+
+        app.toggle(key="match_anonymize").set_value(True).run()
+        self.clean(app)
+        ranked = rank_preferences(filter_places(load_place_index(), min_reviews=10),
+                                  PREFERENCE_PROFILES["Work and study"], min_evidence=10)
+        app.selectbox(key="match_result_anonymous").set_value(ranked.iloc[1]["place_id"]).run()
+        self.clean(app)
+        selected_anonymous_id = app.selectbox(key="match_result_anonymous").value
+        self.assertNotEqual(selected_anonymous_id, selected_id)
+        app.toggle(key="match_anonymize").set_value(False).run()
+        self.clean(app)
+        self.assertEqual(app.selectbox(key="match_result").value, selected_anonymous_id)
 
     def test_numbered_matching_exports_keep_scores_without_changing_source(self):
         rows = pd.DataFrame([

@@ -269,12 +269,22 @@ def result_table(rows, factors, anonymize, match=False):
     return display.reset_index(drop=True)
 
 
+def remember_place_selection(widget_key, saved_key):
+    st.session_state[saved_key] = st.session_state[widget_key]
+
+
 def result_selection(rows, index, anonymize, key, numbered=False):
     lookup = rows.set_index("place_id", drop=False)
     labels = result_labels(rows, anonymize, numbered=numbered)
-    if st.session_state.get(key) not in lookup.index:
-        st.session_state[key] = str(rows.iloc[0]["place_id"])
-    chosen = st.selectbox("Result place", rows["place_id"].tolist(), format_func=lambda k: f"{labels[str(k)]} / {district_label(lookup.loc[k, 'district'])}", key=key)
+    saved_key = f"_{key}_selected"
+    st.session_state.setdefault(saved_key, st.session_state.get(key))
+    if st.session_state[saved_key] not in lookup.index:
+        st.session_state[saved_key] = str(rows.iloc[0]["place_id"])
+    # Remount the selector so a cached name cannot remain visible after anonymizing.
+    widget_key = f"{key}_anonymous" if anonymize else key
+    st.session_state[widget_key] = st.session_state[saved_key]
+    chosen = st.selectbox("Result place", rows["place_id"].tolist(), format_func=lambda k: f"{labels[str(k)]} / {district_label(lookup.loc[k, 'district'])}",
+                          key=widget_key, on_change=remember_place_selection, args=(widget_key, saved_key))
     st.button("Open place profile", icon=":material/arrow_forward:", key=f"{key}_open", on_click=open_place, args=(chosen, index))
     return chosen
 
@@ -463,7 +473,11 @@ def main():
         if st.session_state["sidebar_place"] not in ids:
             st.session_state["sidebar_place"] = ids[0]
         anonymize = st.toggle("Anonymize place names", key="anonymize")
-        selected_id = st.selectbox("Place", ids, format_func=lambda k: place_label(lookup.loc[k], anonymize), key="sidebar_place")
+        place_widget_key = "sidebar_place_anonymous" if anonymize else "sidebar_place"
+        st.session_state[place_widget_key] = st.session_state["sidebar_place"]
+        selected_id = st.selectbox("Place", ids, format_func=lambda k: place_label(lookup.loc[k], anonymize),
+                                   key=place_widget_key, on_change=remember_place_selection,
+                                   args=(place_widget_key, "sidebar_place"))
         st.caption("Research prototype / exploratory use")
     st.title("Placeness Research Explorer")
     st.caption("Seoul cafe review dataset / Factor-level spatial evaluations")
