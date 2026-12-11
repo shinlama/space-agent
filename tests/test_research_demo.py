@@ -16,7 +16,7 @@ from modules.research_scoring import (
     DEFAULT_FACTOR_SCORES_PARQUET, DEFAULT_MAPPING_CSV, DEFAULT_PLACE_SCORES_PARQUET,
     DEFAULT_SCORED_EVIDENCE_PARQUET, FACTOR_ORDER, complete_factor_table, compute_factor_scores, score_mapped_evidence,
 )
-from modules.research_ui import factor_profile_svg, load_demo_data
+from modules.research_ui import factor_profile_svg, load_demo_data, result_labels, result_table
 
 
 class ResearchDatasetTests(unittest.TestCase):
@@ -130,7 +130,7 @@ class ResearchInterfaceTests(unittest.TestCase):
 
     def test_matching_priorities_and_persistence(self):
         app = self.app("matching")
-        self.assertIn("Match index", app.dataframe[0].value)
+        self.assertNotIn("Match index", app.dataframe[0].value)
         app.selectbox(key="preference_preset").set_value("Local character and meaning").run()
         self.clean(app)
         expected = PREFERENCE_PROFILES["Local character and meaning"]
@@ -142,6 +142,51 @@ class ResearchInterfaceTests(unittest.TestCase):
         self.switch(app, "Place profile")
         self.switch(app, "Preference matching")
         self.assertEqual(app.slider(key="priority_지역 정체성").value, 5)
+
+    def test_matching_anonymization_preserves_ranking_and_selection(self):
+        app = self.app("matching")
+        original = app.dataframe[0].value.copy()
+        selected_id = app.selectbox(key="match_result").value
+        original_options = app.selectbox(key="match_result").options
+        self.assertFalse(app.toggle(key="match_anonymize").value)
+
+        app.toggle(key="match_anonymize").set_value(True).run()
+        self.clean(app)
+        anonymous = app.dataframe[0].value
+        self.assertEqual(anonymous["Place"].tolist(), [f"Cafe {number}" for number in range(1, len(anonymous) + 1)])
+        pd.testing.assert_frame_equal(original.drop(columns="Place"), anonymous.drop(columns="Place"))
+        self.assertEqual(app.selectbox(key="match_result").value, selected_id)
+        self.assertTrue(app.selectbox(key="match_result").options[0].startswith("Cafe 1 / "))
+        self.assertTrue(app.toggle(key="anonymize").value)
+        self.assertEqual(app.query_params["anonymize"], ["1"])
+
+        self.switch(app, "Place profile")
+        self.switch(app, "Preference matching")
+        self.assertTrue(app.toggle(key="match_anonymize").value)
+        self.assertEqual(app.dataframe[0].value["Place"].tolist(), anonymous["Place"].tolist())
+
+        app.toggle(key="anonymize").set_value(False).run()
+        self.clean(app)
+        self.assertFalse(app.toggle(key="match_anonymize").value)
+        pd.testing.assert_frame_equal(app.dataframe[0].value, original)
+        self.assertEqual(app.selectbox(key="match_result").options, original_options)
+
+    def test_numbered_matching_exports_keep_scores_without_changing_source(self):
+        rows = pd.DataFrame([
+            {"place_id": DEFAULT_PLACE_ID, "source_cafe_name": "Onion", "place_number": 2,
+             "district": "성동구", "review_count": 100, "match_score": .75,
+             "minimum_factor_evidence": 10, "개방성": .75},
+            {"place_id": "other", "source_cafe_name": "Other cafe", "place_number": 1,
+             "district": "마포구", "review_count": 50, "match_score": .25,
+             "minimum_factor_evidence": 12, "개방성": .25},
+        ], index=[8, 3])
+        original = rows.copy(deep=True)
+        table = result_table(rows, ["개방성"], True, match=True)
+        self.assertEqual(table["Place"].tolist(), ["Cafe 1", "Cafe 2"])
+        self.assertEqual(table["Match index"].tolist(), [.75, .25])
+        self.assertEqual(result_labels(rows, True, numbered=True)[DEFAULT_PLACE_ID], "Cafe 1")
+        self.assertEqual(result_labels(rows, True)[DEFAULT_PLACE_ID], "Cafe A")
+        pd.testing.assert_frame_equal(rows, original)
 
     def test_empty_matching_and_search(self):
         app = self.app("matching")

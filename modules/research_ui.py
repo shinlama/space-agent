@@ -250,8 +250,16 @@ def render_profile(factors, index, place_id, anonymize):
         render_evidence(place_id)
 
 
+def result_labels(rows, anonymize, numbered=False):
+    return {
+        str(row["place_id"]): f"Cafe {number}" if anonymize and numbered else place_label(row, anonymize)
+        for number, (_, row) in enumerate(rows.iterrows(), start=1)
+    }
+
+
 def result_table(rows, factors, anonymize, match=False):
-    display = pd.DataFrame({"Place": rows.apply(lambda row: place_label(row, anonymize), axis=1),
+    labels = result_labels(rows, anonymize, numbered=match)
+    display = pd.DataFrame({"Place": rows["place_id"].astype(str).map(labels),
                             "District": rows["district"].map(district_label), "Mapped reviews": rows["review_count"].astype(int)})
     if match:
         display.insert(0, "Match index", rows["match_score"])
@@ -261,11 +269,12 @@ def result_table(rows, factors, anonymize, match=False):
     return display.reset_index(drop=True)
 
 
-def result_selection(rows, index, anonymize, key):
+def result_selection(rows, index, anonymize, key, numbered=False):
     lookup = rows.set_index("place_id", drop=False)
+    labels = result_labels(rows, anonymize, numbered=numbered)
     if st.session_state.get(key) not in lookup.index:
         st.session_state[key] = str(rows.iloc[0]["place_id"])
-    chosen = st.selectbox("Result place", rows["place_id"].tolist(), format_func=lambda k: f"{place_label(lookup.loc[k], anonymize)} / {district_label(lookup.loc[k, 'district'])}", key=key)
+    chosen = st.selectbox("Result place", rows["place_id"].tolist(), format_func=lambda k: f"{labels[str(k)]} / {district_label(lookup.loc[k, 'district'])}", key=key)
     st.button("Open place profile", icon=":material/arrow_forward:", key=f"{key}_open", on_click=open_place, args=(chosen, index))
     return chosen
 
@@ -316,6 +325,10 @@ def mark_custom():
     st.session_state["preference_preset"] = "Custom priorities"
 
 
+def sync_matching_anonymize():
+    st.session_state["anonymize"] = st.session_state["match_anonymize"]
+
+
 def render_matching(index, anonymize):
     st.subheader("Preference matching")
     c1, c2, c3 = st.columns([2, 1, 1])
@@ -337,16 +350,18 @@ def render_matching(index, anonymize):
         candidates = filter_places(index, districts=districts, min_reviews=min_reviews)
         results = rank_preferences(candidates, weights, min_evidence=min_evidence)
         st.metric("Eligible places", f"{len(results):,}")
-        st.caption("Preference-match index, not an overall placeness score or a validated suitability measure.")
+        st.session_state["match_anonymize"] = anonymize
+        st.toggle("Anonymize cafe names", key="match_anonymize", on_change=sync_matching_anonymize)
+        st.caption("Preference-based ranking, not an overall placeness score or a validated suitability measure.")
         if results.empty:
             st.info("No places have sufficient evidence for every active factor.")
             return
         active = [f for f in FACTOR_ORDER if weights[f] > 0]
         shown = results.head(50)
-        configs = {"Match index": st.column_config.NumberColumn(format="%+.3f")}
-        configs.update({FACTOR_LABELS[f]: st.column_config.NumberColumn(format="%+.3f") for f in active})
-        st.dataframe(result_table(shown, active, anonymize, match=True), hide_index=True, use_container_width=True, height=395, column_config=configs)
-        chosen = result_selection(shown, index, anonymize, "match_result")
+        configs = {FACTOR_LABELS[f]: st.column_config.NumberColumn(format="%+.3f") for f in active}
+        display = result_table(shown, active, anonymize, match=True).drop(columns="Match index")
+        st.dataframe(display, hide_index=True, use_container_width=True, height=395, column_config=configs)
+        chosen = result_selection(shown, index, anonymize, "match_result", numbered=True)
         with st.expander("Matching calculation"):
             st.latex(r"M(p;w)=\frac{\sum_{i\in A}w_i S_i(p)}{\sum_{i\in A}w_i},\quad A=\{i:w_i>0\}")
             st.dataframe(preference_contributions(results.set_index("place_id").loc[chosen], weights), hide_index=True, use_container_width=True)
